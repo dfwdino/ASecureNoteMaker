@@ -1,33 +1,23 @@
 using ASecureNoteMaker.Extensions;
 using ASecureNoteMaker.Models;
-using CommunityToolkit.Maui.Storage;
 using System.Linq;
-using System.Text.Json;
 
 namespace ASecureNoteMaker;
 
 public partial class SettingsPage : ContentPage
 {
     SettingsModel _SettingsModel = new SettingsModel();
-    private readonly string _SettingsFileFullLocation = string.Empty;
     public SettingsPage()
 	{
 		InitializeComponent();
-        _SettingsFileFullLocation = Path.Combine(FileSystem.AppDataDirectory,"Settings.json");
 	}
 
-    private void LoadSettingFile()
+    private async Task LoadSettingsAsync()
     {
-        if (File.Exists(_SettingsFileFullLocation))
-        {
-            string jsonString = File.ReadAllText(_SettingsFileFullLocation);
+        _SettingsModel = await SettingsStore.LoadAsync();
 
-            _SettingsModel = JsonSerializer.Deserialize<SettingsModel>(jsonString);
-
-            DefaultFileLocationEntry.Text = _SettingsModel.DefaultFileLocation;
-            AutoSaveTimer.Text = _SettingsModel.AutoSaveTimeSeconds;
-
-        }
+        DefaultFileLocationEntry.Text = _SettingsModel.DefaultFileLocation;
+        AutoSaveTimer.Text = _SettingsModel.AutoSaveTimeSeconds;
     }
 
     private async void OnSaveButtonClicked(object sender, EventArgs e)
@@ -46,9 +36,15 @@ public partial class SettingsPage : ContentPage
         _SettingsModel.DefaultFileLocation = DefaultFileLocationEntry.Text?.Trim() ?? string.Empty;
         _SettingsModel.AutoSaveTimeSeconds = string.IsNullOrWhiteSpace(timerText) ? "30" : timerText;
 
-        var options = new JsonSerializerOptions { WriteIndented = true };
-        string jsonString = JsonSerializer.Serialize(_SettingsModel, options);
-        File.WriteAllText(_SettingsFileFullLocation, jsonString);
+        try
+        {
+            await SettingsStore.SaveAsync(_SettingsModel);
+        }
+        catch (Exception ex)
+        {
+            await DisplayAlert("Save Failed", $"Could not save settings: {ex.Message}", "OK");
+            return;
+        }
 
         await DisplayAlert("Saved", "Settings have been saved.", "OK");
     }
@@ -71,8 +67,8 @@ public partial class SettingsPage : ContentPage
             AutoSaveTimer.Text = filtered;
     }
 
-    private void ContentPage_Loaded(object sender, EventArgs e)
+    private async void ContentPage_Loaded(object sender, EventArgs e)
     {
-        LoadSettingFile();
+        await LoadSettingsAsync();
     }
 }

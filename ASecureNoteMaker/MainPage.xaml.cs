@@ -1,67 +1,67 @@
+using ASecureNoteMaker.Functions;
 using ASecureNoteMaker.Models;
 using CommunityToolkit.Maui.Storage;
 using System.Security.Cryptography;
-using System.Text.Json;
 
 namespace ASecureNoteMaker;
 
 public partial class MainPage : ContentPage
 {
+    private const string UntitledName = "Untitled Document";
+
     private readonly CurrentAppSettings _currentAppSettings = new();
-    private readonly string _settingsFileFullLocation;
     private IDispatcherTimer? _autoSaveTimer;
+    private bool _isSaving;
+    private bool _isDirty;
+    private bool _settingsLoaded;
+    private string _documentName = UntitledName;
+
+    /// <summary>Used by the Windows close-button hook to ask about unsaved changes.</summary>
+    internal static MainPage? Current { get; private set; }
 
     public MainPage()
     {
         InitializeComponent();
-
-        _settingsFileFullLocation = Path.Combine(FileSystem.AppDataDirectory, "Settings.json");
+        Current = this;
         Loaded += OnPageLoaded;
+        Note.TextChanged += (_, _) => SetDirty(true);
     }
 
-    private void AutoSave_CheckedChanged(object sender, CheckedChangedEventArgs e)
+    protected override async void OnAppearing()
     {
-        if (e.Value)
-        {
-            if (!double.TryParse(_currentAppSettings.Settings.AutoSaveTimeSeconds, out double intervalSeconds) || intervalSeconds <= 0)
-                intervalSeconds = 30;
+        base.OnAppearing();
+        if (!_settingsLoaded)
+            return;
 
-            _autoSaveTimer = Dispatcher.CreateTimer();
-            _autoSaveTimer.Interval = TimeSpan.FromSeconds(intervalSeconds);
-            _autoSaveTimer.Tick += async (_, _) =>
-            {
-                try
-                {
-                    await SaveTextAsync();
-                }
-                catch (Exception ex)
-                {
-                    MainThread.BeginInvokeOnMainThread(() =>
-                        SetStatus($"Auto-save failed: {ex.Message}"));
-                }
-            };
-            _autoSaveTimer.Start();
-        }
-        else
-        {
-            _autoSaveTimer?.Stop();
-        }
+        // Pick up changes made on the Settings page.
+        _currentAppSettings.Settings = await SettingsStore.LoadAsync();
+        RebuildHistoryMenu();
+        ApplyAutoSaveSetting();
     }
 
-    private void StopAndClearAutoSaveTimer()
+    // ── Document state ───────────────────────────────────────────────────────
+
+    private void SetDirty(bool dirty)
     {
-        _autoSaveTimer?.Stop();
-        AutoSaveCheckbox.IsChecked = false;
+        _isDirty = dirty;
+        lblFileName.Text = dirty ? $"{_documentName} •" : _documentName;
+        if (dirty)
+            LastSavedTime.Text = "Unsaved changes";
+    }
+
+    private void SetDocument(string name, string text)
+    {
+        _documentName = name;
+        Note.Text = text;
+        SetDirty(false);
+        LastSavedTime.Text = string.Empty;
     }
 
     private void ResetAppState()
     {
-        _currentAppSettings.Dispose();
         _currentAppSettings.Clear();
         SetStatus("Ready to edit");
-        Note.Text = string.Empty;
-        lblFileName.Text = "Untitled Document";
-        LastSavedTime.Text = string.Empty;
+        SetDocument(UntitledName, string.Empty);
     }
 
     private void SetStatus(string message)
@@ -69,125 +69,206 @@ public partial class MainPage : ContentPage
         MainPageStatus.Text = message;
     }
 
+    /// <summary>
+    /// If there are unsaved changes, asks whether to save them. Returns true when it is OK to
+    /// continue (nothing to save, saved successfully, or the user chose to discard).
+    /// </summary>
+    private async Task<bool> ConfirmDiscardChangesAsync()
+    {
+        if (!_isDirty)
+            return true;
+
+        const string save = "Save";
+        const string discard = "Don't Save";
+        string choice = await DisplayActionSheet($"Save changes to {_documentName}?", "Cancel", null, save, discard);
+
+        return choice switch
+        {
+            save => await SaveTextAsync(),
+            discard => true,
+            _ => false,
+        };
+    }
+
+    internal async Task<bool> ConfirmCloseAsync()
+    {
+        if (!await ConfirmDiscardChangesAsync())
+            return false;
+
+        _autoSaveTimer?.Stop();
+        _currentAppSettings.Clear();
+        return true;
+    }
+
+    // ── Auto-save ────────────────────────────────────────────────────────────
+
+    private void ApplyAutoSaveSetting()
+    {
+        // Setting IsChecked raises CheckedChanged, which starts or stops the timer.
+        if (AutoSaveCheckbox.IsChecked != _currentAppSettings.Settings.AutoSaveEnabled)
+            AutoSaveCheckbox.IsChecked = _currentAppSettings.Settings.AutoSaveEnabled;
+        else
+            RestartAutoSaveTimer();
+    }
+
+    private void RestartAutoSaveTimer()
+    {
+        _autoSaveTimer?.Stop();
+        if (!AutoSaveCheckbox.IsChecked)
+            return;
+
+        if (!double.TryParse(_currentAppSettings.Settings.AutoSaveTimeSeconds, out double intervalSeconds) || intervalSeconds <= 0)
+            intervalSeconds = 30;
+
+        if (_autoSaveTimer is null)
+        {
+            _autoSaveTimer = Dispatcher.CreateTimer();
+            _autoSaveTimer.Tick += async (_, _) => await AutoSaveAsync();
+        }
+        _autoSaveTimer.Interval = TimeSpan.FromSeconds(intervalSeconds);
+        _autoSaveTimer.Start();
+    }
+
+    private async Task AutoSaveAsync()
+    {
+        // Auto-save never interrupts with prompts: it only runs once the note has a file and a key.
+        if (!_isDirty || _isSaving || _currentAppSettings.Key is null || string.IsNullOrWhiteSpace(_currentAppSettings.FileLocation))
+            return;
+
+        try
+        {
+            await SaveTextAsync();
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Auto-save failed: {ex.Message}");
+        }
+    }
+
+    private void AutoSave_CheckedChanged(object sender, CheckedChangedEventArgs e)
+    {
+        RestartAutoSaveTimer();
+
+        if (_settingsLoaded && _currentAppSettings.Settings.AutoSaveEnabled != e.Value)
+        {
+            _currentAppSettings.Settings.AutoSaveEnabled = e.Value;
+            _ = SaveSettingsAsync();
+        }
+    }
+
+    // ── Commands ─────────────────────────────────────────────────────────────
+
     private async void Exit_Clicked(object sender, EventArgs e)
     {
-        if (await DisplayAlert("Close Program", "Do you want to close the program?", "Yes", "No"))
-        {
+        if (await ConfirmCloseAsync())
             Application.Current?.Quit();
-        }
     }
 
     private async void NewFile_Clicked(object sender, EventArgs e)
     {
-        if (string.IsNullOrEmpty(Note.Text))
-        {
+        if (!await ConfirmDiscardChangesAsync())
             return;
-        }
 
-        if (await DisplayAlert("Confirmation", "Are you sure you want to start a new file? Make sure your content is saved.", "Yes", "No"))
-        {
-            StopAndClearAutoSaveTimer();
-            ResetAppState();
-        }
+        ResetAppState();
     }
 
     private async void OnPageLoaded(object? sender, EventArgs e)
     {
-        if (!File.Exists(_settingsFileFullLocation))
-        {
-            return;
-        }
-
-        string jsonString = await File.ReadAllTextAsync(_settingsFileFullLocation);
-        _currentAppSettings.Settings = JsonSerializer.Deserialize<SettingsModel>(jsonString) ?? new SettingsModel();
+        _currentAppSettings.Settings = await SettingsStore.LoadAsync();
+        _settingsLoaded = true;
         RebuildHistoryMenu();
+        ApplyAutoSaveSetting();
 
-        if (string.IsNullOrWhiteSpace(_currentAppSettings.Settings?.DefaultFileLocation) ||
-            !File.Exists(_currentAppSettings.Settings.DefaultFileLocation))
+        string defaultFile = _currentAppSettings.Settings.DefaultFileLocation;
+        if (string.IsNullOrWhiteSpace(defaultFile))
+            return;
+
+        if (!File.Exists(defaultFile))
         {
-            if (!string.IsNullOrWhiteSpace(_currentAppSettings.Settings?.DefaultFileLocation))
-                SetStatus($"Default file not found: {Path.GetFileName(_currentAppSettings.Settings.DefaultFileLocation)}");
+            SetStatus($"Default file not found: {Path.GetFileName(defaultFile)}");
             return;
         }
 
-        await SetPassphraseAsync(_currentAppSettings.Settings.DefaultFileLocation);
-        if (string.IsNullOrWhiteSpace(_currentAppSettings.Passphrase))
-            return;
-
-        await OpenAndDecryptFileAsync(_currentAppSettings.Settings.DefaultFileLocation);
+        await OpenAndDecryptFileAsync(defaultFile);
     }
 
     private async void OpenFile_Clicked(object sender, EventArgs e)
     {
-        if (!string.IsNullOrEmpty(Note.Text))
-        {
-            if (!await DisplayAlert("Confirmation", "Are you sure you want to open a new file? Unsaved changes will be lost unless you save first.", "Yes", "No"))
-                return;
-
-            if (await DisplayAlert("Save First?", "Do you want to save the current file before opening another?", "Yes", "No"))
-                await SaveTextAsync();
-        }
-
-        ResetAppState();
+        if (!await ConfirmDiscardChangesAsync())
+            return;
 
         var result = await FilePicker.PickAsync();
         if (result is null)
             return;
 
-        await SetPassphraseAsync(result.FullPath);
-        if (string.IsNullOrWhiteSpace(_currentAppSettings.Passphrase))
-            return;
-
         await OpenAndDecryptFileAsync(result.FullPath);
+    }
+
+    private async Task<string?> PromptForPassphraseAsync(string filename = "", bool isCreating = false, string? message = null,
+        Func<string, Task<string?>>? verifyAsync = null)
+    {
+        var promptPage = new PassphrasePromptPage(filename, isCreating, message, verifyAsync);
+        await Navigation.PushModalAsync(promptPage, animated: true);
+        string? passphrase = await promptPage.Result;
+        return string.IsNullOrEmpty(passphrase) ? null : passphrase;
     }
 
     private async Task OpenAndDecryptFileAsync(string filePath)
     {
-        try
-        {
-            string decryptedText = FilEncryption.DecryptFile(filePath, _currentAppSettings.Passphrase);
+        (string Text, NoteKey Key, bool WasLegacy)? opened = null;
 
-            if (string.IsNullOrWhiteSpace(decryptedText))
+        // Decrypt inside the prompt so a wrong passphrase can be retried without starting over.
+        string? passphrase = await PromptForPassphraseAsync(filePath, verifyAsync: async attempt =>
+        {
+            try
             {
-                await DisplayAlert("Empty File", "The file appears to be empty or could not be decrypted.", "OK");
-                _currentAppSettings.Clear();
-                return;
+                opened = await Task.Run(() => FilEncryption.DecryptFile(filePath, attempt));
+                return null;
             }
+            catch (CryptographicException)
+            {
+                return "Wrong passphrase, or the file has been damaged or changed. Try again.";
+            }
+            catch (Exception ex)
+            {
+                return $"Could not open the file: {ex.Message}";
+            }
+        });
 
-            Note.Text = decryptedText;
-            lblFileName.Text = Path.GetFileName(filePath);
-            _currentAppSettings.FullLocation = filePath;
-            SetStatus("File opened successfully");
-            AddToRecentFiles(filePath);
-        }
-        catch (CryptographicException)
+        if (passphrase is null || opened is not { } file)
         {
-            await DisplayAlert("Decryption Failed", "Could not decrypt this file. The passphrase may be incorrect, or the file may be corrupted.", "OK");
-            _currentAppSettings.Clear();
-        }
-        catch (Exception ex)
-        {
-            await DisplayAlert("Error Opening File", ex.Message, "OK");
-            _currentAppSettings.Clear();
-        }
-    }
-
-    private async Task SetPassphraseAsync(string filename = "", bool isSaving = false)
-    {
-        if (!string.IsNullOrWhiteSpace(_currentAppSettings.Passphrase))
-            return;
-
-        var promptPage = new PassphrasePromptPage(filename, isSaving);
-        await Navigation.PushModalAsync(promptPage, animated: true);
-        string? passphrase = await promptPage.Result;
-
-        if (string.IsNullOrWhiteSpace(passphrase))
-        {
-            await DisplayAlert("No Passphrase", "A passphrase is required to encrypt or decrypt the file.", "OK");
+            opened?.Key.Dispose();
             return;
         }
 
-        _currentAppSettings.Passphrase = passphrase;
+        if (string.IsNullOrWhiteSpace(file.Text))
+        {
+            file.Key.Dispose();
+            await DisplayAlert("Empty File", "The file appears to be empty.", "OK");
+            return;
+        }
+
+        ResetAppState();
+        SetDocument(Path.GetFileName(filePath), file.Text);
+        _currentAppSettings.FullLocation = filePath;
+        AddToRecentFiles(filePath);
+
+        if (Passphrase.IsStrong(passphrase))
+        {
+            _currentAppSettings.SetKey(file.Key);
+            SetStatus(file.WasLegacy
+                ? "File opened (older format: it will be upgraded the next time you save)"
+                : "File opened successfully");
+        }
+        else
+        {
+            // Don't keep re-encrypting with a weak passphrase; the next save asks for a new one.
+            file.Key.Dispose();
+            SetStatus("File opened. Auto-save is paused until you save with a stronger passphrase.");
+            await DisplayAlert("Weak Passphrase",
+                $"This file's passphrase is too easy to guess. When you next save, you will be asked to choose a new one (at least {FilEncryption.MinPassphraseLength} characters).",
+                "OK");
+        }
     }
 
     private async void SaveText_Clicked(object sender, EventArgs e)
@@ -195,18 +276,30 @@ public partial class MainPage : ContentPage
         await SaveTextAsync();
     }
 
-    private async Task SaveTextAsync()
+    /// <summary>Saves the note, prompting for a passphrase and location if needed. Returns true if it was saved.</summary>
+    private async Task<bool> SaveTextAsync()
     {
-        await SetPassphraseAsync(isSaving: true);
-        if (string.IsNullOrWhiteSpace(_currentAppSettings.Passphrase))
-        {
-            StopAndClearAutoSaveTimer();
-            return;
-        }
+        if (_isSaving)
+            return false;
+        _isSaving = true;
+        string previousSaveLabel = LastSavedTime.Text;
 
         try
         {
-            using var encryptedStream = FilEncryption.EncryptToStream(Note.Text, _currentAppSettings.Passphrase);
+            if (_currentAppSettings.Key is null)
+            {
+                string? passphrase = await PromptForPassphraseAsync(isCreating: true);
+                if (passphrase is null)
+                    return false;
+
+                SetStatus("Securing...");
+                _currentAppSettings.SetKey(await Task.Run(() => NoteKey.Create(passphrase)));
+            }
+
+            string text = Note.Text ?? string.Empty;
+            previousSaveLabel = LastSavedTime.Text;
+            LastSavedTime.Text = "Saving...";
+            using var encryptedStream = FilEncryption.EncryptToStream(text, _currentAppSettings.Key!);
 
             if (string.IsNullOrWhiteSpace(_currentAppSettings.FileLocation))
             {
@@ -214,60 +307,38 @@ public partial class MainPage : ContentPage
 
                 if (string.IsNullOrWhiteSpace(fileSaverResult.FilePath))
                 {
-                    await DisplayAlert("No Location", "Please choose a file location to save to.", "OK");
-                    StopAndClearAutoSaveTimer();
-                    return;
+                    SetStatus("Save cancelled");
+                    LastSavedTime.Text = previousSaveLabel;
+                    return false;
                 }
 
                 _currentAppSettings.FullLocation = fileSaverResult.FilePath;
             }
             else
             {
-                using var fs = new FileStream(_currentAppSettings.FullLocation, FileMode.Create, FileAccess.Write);
-                encryptedStream.CopyTo(fs);
+                string path = _currentAppSettings.FullLocation;
+                await Task.Run(() => FilEncryption.WriteFileAtomically(path, encryptedStream));
             }
 
-            lblFileName.Text = Path.GetFileName(_currentAppSettings.FullLocation);
-            SetStatus($"Saved: {Path.GetFileName(_currentAppSettings.FullLocation)}");
-            LastSavedTime.Text = $"Last saved {DateTime.Now:HH:mm:ss}";
+            _documentName = Path.GetFileName(_currentAppSettings.FullLocation);
+            // The user may have kept typing while the file was being written.
+            SetDirty(Note.Text != text);
+            SetStatus($"Saved: {_documentName}");
+            if (!_isDirty)
+                LastSavedTime.Text = $"Saved {DateTime.Now:HH:mm:ss}";
             AddToRecentFiles(_currentAppSettings.FullLocation);
+            return true;
         }
         catch (Exception ex)
         {
+            LastSavedTime.Text = previousSaveLabel;
             await DisplayAlert("Save Failed", $"Could not save the file: {ex.Message}", "OK");
+            return false;
         }
-    }
-
-    private async Task SaveCurrentFileAsync()
-    {
-        if (string.IsNullOrWhiteSpace(_currentAppSettings.Passphrase))
-            await SetPassphraseAsync(isSaving: true);
-
-        if (string.IsNullOrWhiteSpace(_currentAppSettings.Passphrase))
-            return;
-
-        if (string.IsNullOrWhiteSpace(_currentAppSettings.EncryptedFilePath))
+        finally
         {
-            try
-            {
-                var fileSaverResult = await FileSaver.Default.SaveAsync(_currentAppSettings.FileName, Stream.Null);
-                _currentAppSettings.EncryptedFilePath = fileSaverResult.FilePath;
-
-                if (string.IsNullOrWhiteSpace(_currentAppSettings.EncryptedFilePath))
-                {
-                    await DisplayAlert("No Location", "No file location was selected.", "OK");
-                    return;
-                }
-            }
-            catch (Exception ex)
-            {
-                await DisplayAlert("Save Failed", $"Could not save file: {ex.Message}", "OK");
-                return;
-            }
+            _isSaving = false;
         }
-
-        FilEncryption.EncryptFile(Note.Text, _currentAppSettings.EncryptedFilePath, _currentAppSettings.Passphrase);
-        _currentAppSettings.Clear();
     }
 
     private void Settings_Clicked(object sender, EventArgs e)
@@ -323,15 +394,7 @@ public partial class MainPage : ContentPage
             return;
         }
 
-        if (!string.IsNullOrEmpty(Note.Text))
-        {
-            if (!await DisplayAlert("Open Recent", $"Open {Path.GetFileName(filePath)}? Unsaved changes will be lost.", "Yes", "No"))
-                return;
-        }
-
-        ResetAppState();
-        await SetPassphraseAsync(filePath);
-        if (string.IsNullOrWhiteSpace(_currentAppSettings.Passphrase))
+        if (!await ConfirmDiscardChangesAsync())
             return;
 
         await OpenAndDecryptFileAsync(filePath);
@@ -341,9 +404,7 @@ public partial class MainPage : ContentPage
     {
         try
         {
-            var options = new JsonSerializerOptions { WriteIndented = true };
-            string json = JsonSerializer.Serialize(_currentAppSettings.Settings, options);
-            await File.WriteAllTextAsync(_settingsFileFullLocation, json);
+            await SettingsStore.SaveAsync(_currentAppSettings.Settings);
         }
         catch
         {

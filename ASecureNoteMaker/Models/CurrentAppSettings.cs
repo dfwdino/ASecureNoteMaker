@@ -1,15 +1,15 @@
-﻿using System.Security.Cryptography;
-using System.Text;
-
-namespace ASecureNoteMaker.Models
+﻿namespace ASecureNoteMaker.Models
 {
     internal class CurrentAppSettings : IDisposable
     {
         private const string DefaultFileNamePrefix = "TodaysFile";
         private string _fileName = string.Empty;
 
-        public string Passphrase { get; set; } = string.Empty;
-        public string EncryptedFilePath { get; set; } = string.Empty;
+        /// <summary>
+        /// The derived encryption key for the open note. The passphrase itself is not kept;
+        /// this key is zeroed when the note is closed.
+        /// </summary>
+        public NoteKey? Key { get; private set; }
         public string FileLocation { get; set; } = string.Empty;
         public SettingsModel Settings { get; set; } = new();
 
@@ -37,27 +37,20 @@ namespace ASecureNoteMaker.Models
             }
         }
 
-        private static string GenerateDefaultFileName() => $"{DefaultFileNamePrefix}-{DateTime.Now.ToFileTime()}.txt";
+        private static string GenerateDefaultFileName() => $"{DefaultFileNamePrefix}-{DateTime.Now.ToFileTime()}{FilEncryption.FileExtension}";
 
-        private static void ClearValue(string value)
+        public void SetKey(NoteKey? key)
         {
-            if (!string.IsNullOrEmpty(value))
-            {
-                byte[] keyBytes = Encoding.UTF8.GetBytes(value);
-                CryptographicOperations.ZeroMemory(keyBytes);
-            }
+            if (!ReferenceEquals(Key, key))
+                Key?.Dispose();
+            Key = key;
         }
 
         public void Clear()
         {
-            ClearValue(Passphrase);
-            ClearValue(_fileName);
-            ClearValue(FileLocation);
-
-            Passphrase = string.Empty;
+            SetKey(null);
             _fileName = string.Empty;
             FileLocation = string.Empty;
-            EncryptedFilePath = string.Empty;
         }
 
         public void Dispose()

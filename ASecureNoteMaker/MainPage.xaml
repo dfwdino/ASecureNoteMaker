@@ -76,9 +76,23 @@
     <ContentPage.MenuBarItems>
         <MenuBarItem Text="File">
             <MenuFlyoutItem Text="New File"
-                         Clicked="NewFile_Clicked" />
+                         Clicked="NewFile_Clicked">
+                <MenuFlyoutItem.KeyboardAccelerators>
+                    <KeyboardAccelerator Modifiers="Ctrl" Key="N" />
+                </MenuFlyoutItem.KeyboardAccelerators>
+            </MenuFlyoutItem>
             <MenuFlyoutItem Text="Open File"
-                         Clicked="OpenFile_Clicked" />
+                         Clicked="OpenFile_Clicked">
+                <MenuFlyoutItem.KeyboardAccelerators>
+                    <KeyboardAccelerator Modifiers="Ctrl" Key="O" />
+                </MenuFlyoutItem.KeyboardAccelerators>
+            </MenuFlyoutItem>
+            <MenuFlyoutItem Text="Save"
+                         Clicked="SaveText_Clicked">
+                <MenuFlyoutItem.KeyboardAccelerators>
+                    <KeyboardAccelerator Modifiers="Ctrl" Key="S" />
+                </MenuFlyoutItem.KeyboardAccelerators>
+            </MenuFlyoutItem>
             <MenuFlyoutSubItem x:Name="Historymnu" Text="History" BindingContext="{Binding HistoryObject}">
             </MenuFlyoutSubItem>
             <MenuFlyoutItem Text="Exit"
@@ -177,8 +191,8 @@
                                FontSize="16"
                                TextColor="{StaticResource TextPrimaryColor}"
                                Text=""
-                               IsSpellCheckEnabled="True"
-                               IsTextPredictionEnabled="True"
+                               IsSpellCheckEnabled="False"
+                               IsTextPredictionEnabled="False"
                                BackgroundColor="Transparent"
                                AutoSize="TextChanges"/>
                 </ScrollView>

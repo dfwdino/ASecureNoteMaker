@@ -26,7 +26,8 @@
                     <Label Text="&#128274;"
                            FontSize="36"
                            HorizontalOptions="Center" />
-                    <Label Text="Enter Passphrase"
+                    <Label x:Name="TitleLabel"
+                           Text="Enter Passphrase"
                            FontSize="20"
                            FontAttributes="Bold"
                            TextColor="#1e293b"
@@ -56,9 +57,38 @@
                            TextColor="#1e293b"
                            FontSize="16"
                            BackgroundColor="Transparent"
-                           ReturnCommand="{Binding ConfirmCommand}"
+                           IsSpellCheckEnabled="False"
+                           IsTextPredictionEnabled="False"
                            ReturnType="Done" />
                 </Border>
+
+                <!-- Confirm entry (only when creating a passphrase) -->
+                <Border x:Name="ConfirmBorder"
+                        IsVisible="False"
+                        Stroke="#e2e8f0"
+                        StrokeThickness="1"
+                        BackgroundColor="#f8fafc"
+                        Padding="4,0">
+                    <Border.StrokeShape>
+                        <RoundRectangle CornerRadius="8" />
+                    </Border.StrokeShape>
+                    <Entry x:Name="ConfirmEntry"
+                           IsPassword="True"
+                           Placeholder="Confirm passphrase"
+                           PlaceholderColor="#94a3b8"
+                           TextColor="#1e293b"
+                           FontSize="16"
+                           BackgroundColor="Transparent"
+                           IsSpellCheckEnabled="False"
+                           IsTextPredictionEnabled="False"
+                           ReturnType="Done" />
+                </Border>
+
+                <Label x:Name="ErrorLabel"
+                       IsVisible="False"
+                       TextColor="#dc2626"
+                       FontSize="13"
+                       HorizontalTextAlignment="Center" />
 
                 <!-- Show/Hide toggle -->
                 <HorizontalStackLayout Spacing="8">
